@@ -248,6 +248,7 @@ public final class PopNowApiException extends PopNowException {
         if (reason != null) {
             out.append(" reason=").append(reason);
         }
-        return out.append(": ").append(getMessage()).append(" -> ").append(remediation()).toString();
+        return out.append(": ").append(getMessage()).append(" -> ").append(remediation()).toString()
+                .replace('\r', ' ').replace('\n', ' ');
     }
 }

@@ -305,10 +305,15 @@ public final class PopNowClient {
          *
          * @param apiKey the key, of the form {@code sk-popnow-...}
          * @return this builder
-         * @throws IllegalArgumentException when the key is blank or contains a line break
+         * @throws IllegalArgumentException when the trimmed key is empty or contains
+         *                                  characters outside visible ASCII
          */
         public Builder apiKey(String apiKey) {
-            this.apiKey = Internal.requireHeaderValue(apiKey, "apiKey");
+            String key = Internal.requireHeaderValue(apiKey, "apiKey");
+            if (key.chars().anyMatch(c -> c < 33 || c > 126)) {
+                throw new IllegalArgumentException("invalid characters in apiKey");
+            }
+            this.apiKey = key;
             return this;
         }
 
@@ -1469,7 +1474,7 @@ public final class PopNowClient {
             return mapper.treeToValue(data, type);
         } catch (JsonProcessingException failure) {
             throw new PopNowProtocolException(
-                    "the response payload did not match " + type.getSimpleName(), 200, failure);
+                    "the response payload did not match " + type.getSimpleName(), 200, safeCause(failure));
         }
     }
 
@@ -1529,13 +1534,15 @@ public final class PopNowClient {
             try {
                 envelope = mapper.readTree(response.body());
             } catch (JsonProcessingException malformed) {
-                PopNowProtocolException failure =
-                        new PopNowProtocolException("the response body was not JSON", status, malformed);
+                PopNowProtocolException failure = new PopNowProtocolException(
+                        "the response body was not JSON", status, safeCause(malformed));
+                Duration retryAfter = retryAfterOf(response);
                 if (retryable && attempt < maxRetries
-                        && PopNowApiException.RETRYABLE_HTTP_STATUS.contains(status)) {
+                        && PopNowApiException.RETRYABLE_HTTP_STATUS.contains(status)
+                        && !outlastsBudget(retryAfter, deadline)) {
                     lastFailure = failure;
                     logRetry(method, path, "an unreadable body behind HTTP " + status, attempt);
-                    backOff(attempt, retryAfterOf(response), deadline);
+                    backOff(attempt, retryAfter, deadline);
                     continue;
                 }
                 throw failure;
@@ -1549,8 +1556,8 @@ public final class PopNowClient {
             String requestId = envelope.path("request_id").asText("");
             if (status / 100 != 2 || code != 200) {
                 String message = envelope.path("msg").asText("the request failed with HTTP " + status);
-                PopNowApiException failure = new PopNowApiException(message, status, code, requestId,
-                        retryAfterOf(response), failureReason(envelope.get("data")));
+                PopNowApiException failure = new PopNowApiException(redact(message), status, code, redact(requestId),
+                        retryAfterOf(response), redact(failureReason(envelope.get("data"))));
                 if (retryable && attempt < maxRetries && failure.transientFailure()
                         && !outlastsBudget(failure.retryAfter().orElse(null), deadline)) {
                     lastFailure = failure;
@@ -1602,11 +1609,26 @@ public final class PopNowClient {
         }
     }
 
-    // Method, path and reason only. Never the key, the request body, the response body or any
+    private String redact(String text) {
+        return text == null ? null : text.replace(apiKey, "[REDACTED]");
+    }
+
+    // A parser can include the response in the message of a nested cause.
+    private Throwable safeCause(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause.getMessage() != null && cause.getMessage().contains(apiKey)) {
+                return null;
+            }
+        }
+        return failure;
+    }
+
+    // Method, path and reason only. Never the key, query, request body, response body or any
     // signed URL — a published library that writes those into its users' logs has created a leak
     // on their behalf.
     private void logRetry(String method, String path, String reason, int attempt) {
-        LOG.log(System.Logger.Level.DEBUG, () -> "retrying " + method + " " + path + " after " + reason
+        LOG.log(System.Logger.Level.DEBUG, () -> "retrying " + method + " " + redact(path.split("\\?", 2)[0])
+                + " after " + reason
                 + " (attempt " + (attempt + 1) + " of " + (maxRetries + 1) + ")");
     }
 

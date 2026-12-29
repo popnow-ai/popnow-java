@@ -76,7 +76,8 @@ final class Internal {
         try {
             uri = new URI(text);
         } catch (URISyntaxException malformed) {
-            throw new IllegalArgumentException("baseUrl must be an absolute URL", malformed);
+            // URISyntaxException embeds the full input, including any credentials.
+            throw new IllegalArgumentException("baseUrl must be an absolute URL");
         }
         if (uri.getScheme() == null || uri.getHost() == null) {
             throw new IllegalArgumentException("baseUrl must be an absolute URL");
@@ -102,7 +103,19 @@ final class Internal {
 
     private static boolean isLoopback(String host) {
         String normalized = host.toLowerCase(Locale.ROOT).replace("[", "").replace("]", "");
-        return normalized.equals("localhost") || normalized.equals("::1") || normalized.startsWith("127.");
+        if (normalized.equals("localhost") || normalized.equals("::1")) {
+            return true;
+        }
+        String[] octets = normalized.split("\\.", -1);
+        if (octets.length != 4 || !octets[0].equals("127")) {
+            return false;
+        }
+        for (String octet : octets) {
+            if (!octet.matches("[0-9]{1,3}") || Integer.parseInt(octet) > 255) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static String encodePathSegment(String value) {
